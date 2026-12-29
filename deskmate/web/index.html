@@ -1,0 +1,603 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>DeskMate 桌宠工位官 · 松果 CAM 单机版仿真台</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --panel: #131a2e;
+      --panel-2: #19223c;
+      --border: #263254;
+      --text: #eef2ff;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --green: #22c55e;
+      --orange: #f97316;
+      --red: #ef4444;
+      --cyan: #06b6d4;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 20px;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+      background: radial-gradient(circle at top left, #172554 0%, var(--bg) 52%);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    header {
+      max-width: 1320px;
+      margin: 0 auto 18px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    h1 { margin: 0; font-size: 20px; letter-spacing: 0.3px; }
+    .subtitle { font-size: 13px; color: var(--muted); margin-top: 4px; }
+    .badge {
+      font-size: 12px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--accent);
+    }
+    .layout {
+      max-width: 1320px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: minmax(360px, 700px) 1fr;
+      gap: 20px;
+      align-items: start;
+    }
+    @media (max-width: 1080px) {
+      .layout { grid-template-columns: 1fr; }
+    }
+    .chassis {
+      background: linear-gradient(160deg, #273046 0%, #111827 100%);
+      border: 2px solid #3c4866;
+      border-radius: 26px;
+      padding: 18px 20px 20px;
+      box-shadow: 0 24px 60px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.12);
+    }
+    .chassis-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 12px;
+    }
+    .camera-dot {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: #cbd5e1;
+    }
+    .lens {
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: radial-gradient(circle at 35% 35%, #38bdf8, #0f172a 65%);
+      border: 2px solid #64748b;
+    }
+    .screen-frame {
+      background: #020617;
+      border: 3px solid #0f172a;
+      border-radius: 14px;
+      overflow: hidden;
+    }
+    canvas#petScreen {
+      display: block;
+      width: 100%;
+      height: auto;
+      aspect-ratio: 4 / 3;
+    }
+    .touch-bar {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+      margin-top: 12px;
+    }
+    .sub-bar {
+      display: flex;
+      gap: 8px;
+      margin-top: 10px;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+    }
+    button {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 12px;
+      font-size: 13px;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s, transform 0.08s;
+    }
+    button:hover { background: #243154; border-color: var(--accent); }
+    button:active { transform: scale(0.97); }
+    button.primary { background: #0284c7; border-color: #38bdf8; }
+    button.warn { background: #9a3412; border-color: #f97316; }
+    button.danger { background: #991b1b; border-color: #ef4444; }
+    button.good { background: #166534; border-color: #22c55e; }
+    .side {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 14px 16px;
+    }
+    .card h2 {
+      margin: 0 0 10px;
+      font-size: 14px;
+      color: #e2e8f0;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+    .metric {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 9px 10px;
+    }
+    .metric .label { font-size: 11px; color: var(--muted); }
+    .metric .val { font-size: 18px; font-weight: 700; margin-top: 2px; color: #f8fafc; }
+    .group-label {
+      font-size: 11px;
+      color: var(--muted);
+      margin: 8px 0 4px;
+    }
+    .btn-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px;
+    }
+    .todo-list, .trace-list {
+      max-height: 190px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .todo-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 10px;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .todo-item.done { opacity: 0.55; text-decoration: line-through; }
+    .trace-item {
+      background: #0e1526;
+      border-left: 3px solid var(--accent);
+      border-radius: 6px;
+      padding: 6px 9px;
+      font-size: 12px;
+      line-height: 1.45;
+    }
+    .trace-meta { color: var(--muted); font-size: 11px; }
+    .cam-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-top: 10px;
+    }
+    video#webcam {
+      width: 120px;
+      height: 90px;
+      border-radius: 8px;
+      background: #020617;
+      border: 1px solid var(--border);
+      object-fit: cover;
+      display: none;
+    }
+    .voice-hint { font-size: 11px; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>DeskMate 桌宠工位官 · 松果 CAM 单机版仿真台</h1>
+      <div class="subtitle">零外设单机闭环（摄像头 + 2.4 寸屏 + 扬声器） | MiniCPM-V 4.7 / MiniCPM-OCR / MiniCPM5 / VoxCPM2 主链路</div>
+    </div>
+    <div style="display:flex; gap:8px; align-items:center;">
+      <span id="modeBadge" class="badge">模拟模式 (MOCK)</span>
+      <button onclick="resetDemo()">重置演示数据</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <!-- Left: Single-board PineaCAM Chassis -->
+    <section class="chassis">
+      <div class="chassis-top">
+        <div class="camera-dot"><span class="lens"></span><span>松果 CAM 单机版 · 8MP + 2.4" 640×480 IPS + 1W 扬声器</span></div>
+        <span class="voice-hint">零外置硬件</span>
+      </div>
+
+      <div class="screen-frame">
+        <canvas id="petScreen" width="640" height="480"></canvas>
+      </div>
+
+      <div class="touch-bar">
+        <button class="primary" onclick="touchAction('toggle_focus')">专注 / 休息</button>
+        <button class="warn" onclick="touchAction('hydration_check')">喝水核验</button>
+        <button class="primary" onclick="touchAction('scan_note')">扫便利贴</button>
+        <button onclick="touchAction('cycle_persona')">切人设声线</button>
+      </div>
+
+      <div class="sub-bar">
+        <button onclick="touchAction('toggle_mute')" id="muteBtn">静音 / 恢复语音</button>
+        <label class="voice-hint" style="display:flex; align-items:center; gap:5px;">
+          <input type="checkbox" id="voiceEnabled" checked /> 浏览器语音播报
+        </label>
+      </div>
+    </section>
+
+    <!-- Right: MiniCPM Irreplaceable Semantic Test Panel -->
+    <aside class="side">
+      <div class="card">
+        <h2>MiniCPM 核心语义指标</h2>
+        <div class="metrics-grid">
+          <div class="metric"><div class="label">视觉语义判别</div><div id="mChecks" class="val" style="color:var(--accent)">0</div></div>
+          <div class="metric"><div class="label">语义免误报</div><div id="mNoFalse" class="val" style="color:var(--green)">0</div></div>
+          <div class="metric"><div class="label">喝水核验打卡</div><div id="mWater" class="val" style="color:var(--green)">0</div></div>
+          <div class="metric"><div class="label">摸鱼抓包次数</div><div id="mDistract" class="val" style="color:var(--red)">0</div></div>
+          <div class="metric"><div class="label">坐姿提醒次数</div><div id="mPosture" class="val" style="color:var(--orange)">0</div></div>
+          <div class="metric"><div class="label">OCR 待办入库</div><div id="mOcr" class="val">0</div></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>MiniCPM 不可替代语义任务（一键对比演示）</h2>
+
+        <div class="group-label">① 专注 vs 摸鱼（对比传统目标检测“看到手机就误报”）</div>
+        <div class="btn-grid">
+          <button class="good" onclick="frameAction('phone_on_desk_studying')">桌上有手机但在写代码（免误报）</button>
+          <button class="danger" onclick="frameAction('phone_scrolling')">低头刷手机摸鱼（抓包提醒）</button>
+        </div>
+
+        <div class="group-label">② 防糊弄“真喝水”动作核验</div>
+        <div class="btn-grid">
+          <button class="warn" onclick="frameAction('empty_hand')">空手挥动（核验不放行）</button>
+          <button class="good" onclick="frameAction('cup_drinking')">真端杯喝水（核验通过打卡）</button>
+        </div>
+
+        <div class="group-label">③ 持续坐姿 & 手写便利贴结构化</div>
+        <div class="btn-grid">
+          <button class="warn" onclick="frameAction('posture_slouch')">低头驼背（坐姿提醒）</button>
+          <button class="primary" onclick="frameAction('sticky_note')">拍手写便利贴（MiniCPM-OCR）</button>
+        </div>
+
+        <div class="cam-row">
+          <button onclick="toggleWebcam()" id="camBtn">开启 Mac 摄像头</button>
+          <video id="webcam" autoplay playsinline muted></video>
+          <span class="voice-hint">设置 MINICPM_API_KEY 后自动发送实时抓拍帧。</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>MiniCPM-OCR 待办清单 <span id="todoCount" class="voice-hint">0 条</span></h2>
+        <div id="todoList" class="todo-list"></div>
+      </div>
+
+      <div class="card">
+        <h2>MiniCPM 多模型调用链路 (Trace)</h2>
+        <div id="traceList" class="trace-list"></div>
+      </div>
+    </aside>
+  </main>
+
+  <script>
+    let latestState = null;
+    let lastSpokenSeq = 0;
+    let webcamStream = null;
+    let animTick = 0;
+
+    const PERSONA_LABELS = {
+      strict: '毒舌监工',
+      gentle: '温柔鼓励',
+      dialect: '川渝方言'
+    };
+
+    const MOOD_COLORS = {
+      focus: '#38bdf8',
+      happy: '#22c55e',
+      angry: '#ef4444',
+      staring: '#f97316',
+      thirsty: '#f97316',
+      ocr: '#06b6d4',
+      sleepy: '#818cf8',
+      muted: '#64748b'
+    };
+
+    async function fetchState() {
+      const res = await fetch('/api/state');
+      const data = await res.json();
+      applyState(data);
+    }
+
+    async function frameAction(sceneHint) {
+      const imageB64 = captureWebcamFrame();
+      const res = await fetch('/api/trigger/frame', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ scene_hint: sceneHint, image_b64: imageB64 })
+      });
+      const data = await res.json();
+      applyState(data.state);
+    }
+
+    async function touchAction(action, extra = {}) {
+      const payload = { action, ...extra };
+      if (action === 'scan_note') {
+        payload.image_b64 = captureWebcamFrame();
+      }
+      const res = await fetch('/api/trigger/touch', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      applyState(data.state);
+    }
+
+    async function resetDemo() {
+      lastSpokenSeq = 0;
+      await touchAction('reset_demo');
+    }
+
+    async function toggleWebcam() {
+      const video = document.getElementById('webcam');
+      const btn = document.getElementById('camBtn');
+      if (webcamStream) {
+        webcamStream.getTracks().forEach(t => t.stop());
+        webcamStream = null;
+        video.style.display = 'none';
+        btn.textContent = '开启 Mac 摄像头';
+        return;
+      }
+      try {
+        webcamStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        video.srcObject = webcamStream;
+        video.style.display = 'block';
+        btn.textContent = '关闭摄像头';
+      } catch (e) {
+        alert('无法访问摄像头: ' + e.message);
+      }
+    }
+
+    function captureWebcamFrame() {
+      const video = document.getElementById('webcam');
+      if (!webcamStream || !video.videoWidth) return null;
+      const c = document.createElement('canvas');
+      c.width = 320;
+      c.height = 240;
+      const ctx = c.getContext('2d');
+      ctx.drawImage(video, 0, 0, 320, 240);
+      return c.toDataURL('image/jpeg', 0.72);
+    }
+
+    function speakText(text, seq) {
+      if (!text || seq <= lastSpokenSeq) return;
+      lastSpokenSeq = seq;
+      if (!document.getElementById('voiceEnabled').checked) return;
+      if (!('speechSynthesis' in window)) return;
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.lang = 'zh-CN';
+      utter.rate = 1.05;
+      window.speechSynthesis.speak(utter);
+    }
+
+    function applyState(state) {
+      if (!state) return;
+      latestState = state;
+
+      document.getElementById('modeBadge').textContent =
+        state.mock_mode ? '模拟模式 (MOCK)' : '真实 MAP API 模式';
+
+      const m = state.metrics || {};
+      document.getElementById('mChecks').textContent = m.focus_checks || 0;
+      document.getElementById('mNoFalse').textContent = m.false_alarms_avoided || 0;
+      document.getElementById('mWater').textContent = m.hydration_count || 0;
+      document.getElementById('mDistract').textContent = m.distractions_caught || 0;
+      document.getElementById('mPosture').textContent = m.posture_fixes || 0;
+      document.getElementById('mOcr').textContent = m.ocr_todos_added || 0;
+
+      const todos = state.todos || [];
+      document.getElementById('todoCount').textContent = `${todos.length} 条`;
+      const todoEl = document.getElementById('todoList');
+      if (!todos.length) {
+        todoEl.innerHTML = '<div class="voice-hint">暂无待办，点击「扫便利贴」体验 MiniCPM-OCR 解析。</div>';
+      } else {
+        todoEl.innerHTML = todos.map(t => `
+          <div class="todo-item ${t.status === 'done' ? 'done' : ''}" onclick="touchAction('complete_todo', {id: ${t.id}})">
+            <span>${t.status === 'done' ? '☑' : '☐'}</span>
+            <span>${escapeHtml(t.content)}</span>
+          </div>
+        `).join('');
+      }
+
+      const events = state.events || [];
+      const traceEl = document.getElementById('traceList');
+      if (!events.length) {
+        traceEl.innerHTML = '<div class="voice-hint">点击上方场景按钮，查看 MiniCPM 多模型语义调用 Trace。</div>';
+      } else {
+        traceEl.innerHTML = events.map(ev => `
+          <div class="trace-item">
+            <div class="trace-meta">[${escapeHtml(ev.source)}] ${escapeHtml(ev.model_used)}</div>
+            <div><b>${escapeHtml(ev.event_type)}</b> → ${escapeHtml(ev.action_taken)}</div>
+          </div>
+        `).join('');
+      }
+
+      const screen = state.screen || {};
+      document.getElementById('muteBtn').textContent = screen.muted ? '已静音（点击恢复）' : '静音 / 恢复语音';
+      const lastVoice = screen.last_voice || {};
+      if (lastVoice.seq && lastVoice.text && !screen.muted) {
+        speakText(lastVoice.text, lastVoice.seq);
+      }
+    }
+
+    function escapeHtml(str) {
+      return String(str || '').replace(/[&<>"']/g, s => ({
+        '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+      }[s]));
+    }
+
+    // 640x480 IPS Touchscreen Canvas Renderer
+    function drawPetScreen() {
+      const canvas = document.getElementById('petScreen');
+      const ctx = canvas.getContext('2d');
+      animTick += 1;
+
+      const s = (latestState && latestState.screen) || {
+        mode: 'FOCUS',
+        expression: 'focus',
+        status_text: 'MiniCPM 视觉主链路已就绪',
+        speech_bubble: '',
+        persona: 'dialect',
+        muted: false
+      };
+
+      const bgGrad = ctx.createLinearGradient(0, 0, 0, 480);
+      bgGrad.addColorStop(0, '#0f172a');
+      bgGrad.addColorStop(1, '#1e293b');
+      ctx.fillStyle = bgGrad;
+      ctx.fillRect(0, 0, 640, 480);
+
+      // Top bar
+      ctx.fillStyle = 'rgba(255,255,255,0.06)';
+      ctx.fillRect(0, 0, 640, 46);
+      ctx.fillStyle = '#38bdf8';
+      ctx.font = 'bold 17px -apple-system, sans-serif';
+      ctx.fillText(`MODE: ${s.mode}`, 20, 29);
+
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '15px -apple-system, sans-serif';
+      const personaText = PERSONA_LABELS[s.persona] || s.persona;
+      ctx.fillText(`声线: ${personaText}${s.muted ? ' [静音]' : ''}`, 435, 29);
+
+      // Face accent halo
+      const accent = MOOD_COLORS[s.expression] || '#38bdf8';
+      const breathe = Math.sin(animTick * 0.08) * 3;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(320, 210 + breathe, 128, 0, Math.PI * 2);
+      ctx.fillStyle = accent + '22';
+      ctx.fill();
+      ctx.strokeStyle = accent + 'aa';
+      ctx.lineWidth = 4;
+      ctx.stroke();
+      ctx.restore();
+
+      // Eyes
+      const blink = (animTick % 110) > 104 && s.expression !== 'muted' && s.expression !== 'sleepy';
+      const eyeY = 192 + breathe;
+      const eyeColor = accent === '#38bdf8' ? '#f8fafc' : accent;
+
+      ctx.fillStyle = eyeColor;
+      ctx.strokeStyle = eyeColor;
+      ctx.lineWidth = 6;
+      ctx.lineCap = 'round';
+
+      if (s.expression === 'happy') {
+        ctx.beginPath(); ctx.arc(265, eyeY + 8, 22, Math.PI * 1.1, Math.PI * 1.9); ctx.stroke();
+        ctx.beginPath(); ctx.arc(375, eyeY + 8, 22, Math.PI * 1.1, Math.PI * 1.9); ctx.stroke();
+      } else if (s.expression === 'sleepy' || s.expression === 'muted' || blink) {
+        ctx.beginPath(); ctx.moveTo(240, eyeY); ctx.lineTo(290, eyeY); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(350, eyeY); ctx.lineTo(400, eyeY); ctx.stroke();
+      } else {
+        ctx.beginPath(); ctx.ellipse(265, eyeY, 18, 26, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.ellipse(375, eyeY, 18, 26, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#0f172a';
+        const lookX = s.expression === 'staring' ? Math.sin(animTick * 0.15) * 6 : 0;
+        ctx.beginPath(); ctx.arc(265 + lookX, eyeY, 8, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(375 + lookX, eyeY, 8, 0, Math.PI * 2); ctx.fill();
+      }
+
+      if (s.expression === 'angry' || s.expression === 'staring') {
+        ctx.strokeStyle = eyeColor;
+        ctx.lineWidth = 7;
+        ctx.beginPath(); ctx.moveTo(232, eyeY - 40); ctx.lineTo(292, eyeY - 22); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(408, eyeY - 40); ctx.lineTo(348, eyeY - 22); ctx.stroke();
+      }
+
+      if (s.expression === 'ocr') {
+        const beamY = 120 + ((animTick * 4) % 180);
+        ctx.fillStyle = 'rgba(34,211,238,0.35)';
+        ctx.fillRect(190, beamY, 260, 8);
+      }
+
+      // Mouth
+      ctx.strokeStyle = eyeColor;
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      if (s.expression === 'angry') {
+        ctx.arc(320, 278 + breathe, 24, Math.PI * 1.15, Math.PI * 1.85);
+      } else if (s.expression === 'happy') {
+        ctx.arc(320, 244 + breathe, 30, Math.PI * 0.15, Math.PI * 0.85);
+      } else if (s.expression === 'thirsty') {
+        ctx.arc(320, 260 + breathe, 12, 0, Math.PI * 2);
+      } else {
+        ctx.moveTo(296, 258 + breathe); ctx.lineTo(344, 258 + breathe);
+      }
+      ctx.stroke();
+
+      // Status pill
+      ctx.fillStyle = 'rgba(15,23,42,0.85)';
+      ctx.fillRect(110, 354, 420, 36);
+      ctx.strokeStyle = accent + '88';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(110, 354, 420, 36);
+      ctx.fillStyle = '#f1f5f9';
+      ctx.font = '16px -apple-system, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(s.status_text || '就绪', 320, 378);
+
+      // Speech bubble
+      if (s.speech_bubble) {
+        ctx.fillStyle = 'rgba(254, 249, 195, 0.95)';
+        ctx.beginPath();
+        ctx.roundRect(36, 404, 568, 56, 14);
+        ctx.fill();
+        ctx.fillStyle = '#0f172a';
+        ctx.font = 'bold 16px -apple-system, sans-serif';
+        const txt = s.speech_bubble.length > 34 ? s.speech_bubble.slice(0, 34) + '…' : s.speech_bubble;
+        ctx.fillText(`“${txt}”`, 320, 438);
+      } else {
+        ctx.fillStyle = '#64748b';
+        ctx.font = '14px -apple-system, sans-serif';
+        ctx.fillText('MiniCPM-V 4.7 语义理解 · MiniCPM5 决策 · VoxCPM2 语音', 320, 434);
+      }
+      ctx.textAlign = 'left';
+
+      requestAnimationFrame(drawPetScreen);
+    }
+
+    fetchState();
+    setInterval(fetchState, 3000);
+    drawPetScreen();
+  </script>
+</body>
+</html>
