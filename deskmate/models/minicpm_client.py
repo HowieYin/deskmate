@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -407,8 +408,31 @@ class MiniCPMClient:
             "mock": True,
         }
 
+    @staticmethod
+    def _parse_ocr_markdown_todos(markdown_text: str) -> list[str]:
+        """Extract clean todo items from Markdown or plain-text OCR output."""
+        list_items: list[str] = []
+        fallback_lines: list[str] = []
+        for raw_line in (markdown_text or "").splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            # Strip markdown headings / blockquotes
+            if line.startswith("#"):
+                continue
+            m = re.match(r"^(?:[-*+•]|\d+[.)、])\s+(?:\[[ xX]\]\s+)?(.+)$", line)
+            if m:
+                item = m.group(1).strip().strip("*_`")
+                if item:
+                    list_items.append(item)
+                continue
+            cleaned = line.strip("*_`")
+            if cleaned and cleaned not in ("今日待办", "待办清单", "TODO", "Todo"):
+                fallback_lines.append(cleaned)
+        return list_items if list_items else fallback_lines
+
     def parse_sticky_note(self, image_b64: str | None) -> dict[str, Any]:
-        """MiniCPM-OCR: Extract structured todos from a handwritten sticky note."""
+        """MiniCPM-OCR: Extract structured todos from a handwritten sticky note (supports Markdown output)."""
         if self.config.mock_mode:
             return {
                 "ok": True,
@@ -424,10 +448,7 @@ class MiniCPMClient:
                 "mock": True,
             }
 
-        prompt = (
-            "请识别图片中的手写便利贴或纸质待办文字，输出严格 JSON：\n"
-            '{"raw_markdown": "原文markdown", "todos": ["待办1", "待办2"]}'
-        )
+        prompt = "请识别图片中的所有文字，按原样输出 Markdown。"
         payload = {
             "model": self.config.ocr_model,
             "messages": [{"role": "user", "content": self._build_image_content(prompt, image_b64)}],
@@ -438,10 +459,23 @@ class MiniCPMClient:
             status, latency_ms, resp = self._request_json(
                 "POST", "/chat/completions", payload=payload, model=self.config.ocr_model
             )
-            content = resp["choices"][0]["message"]["content"]
-            parsed = self._extract_json(content)
+            content = str(resp["choices"][0]["message"].get("content") or "").strip()
+            parsed: dict[str, Any]
+            if content.startswith("{") or (content.startswith("```") and "{" in content):
+                try:
+                    parsed = self._extract_json(content)
+                except (ValueError, json.JSONDecodeError):
+                    parsed = {
+                        "raw_markdown": content,
+                        "todos": self._parse_ocr_markdown_todos(content),
+                    }
+            else:
+                parsed = {
+                    "raw_markdown": content,
+                    "todos": self._parse_ocr_markdown_todos(content),
+                }
             if not isinstance(parsed.get("todos"), list):
-                parsed["todos"] = []
+                parsed["todos"] = self._parse_ocr_markdown_todos(content)
             result = {
                 **parsed,
                 "ok": True,

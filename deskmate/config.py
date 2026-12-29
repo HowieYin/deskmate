@@ -19,7 +19,7 @@ class DeskMateConfig:
     api_key: str = ""
     base_url: str = "https://api.modelbest.cn/v1"
     v_model: str = "MiniCPM-V-4.7-35B-A3B"
-    ocr_model: str = "MiniCPM-OCR"
+    ocr_model: str = "minicpm-v-ocr-1.0"
     llm_model: str = "MiniCPM5-15B-A2.5B"
     vox_model: str = "VoxCPM2"
     mock_mode: bool = True
@@ -53,7 +53,7 @@ class DeskMateConfig:
             api_key=api_key,
             base_url=base_url,
             v_model=os.getenv("MINICPM_V_MODEL", "MiniCPM-V-4.7-35B-A3B").strip(),
-            ocr_model=os.getenv("MINICPM_OCR_MODEL", "MiniCPM-OCR").strip(),
+            ocr_model=os.getenv("MINICPM_OCR_MODEL", "minicpm-v-ocr-1.0").strip(),
             llm_model=os.getenv("MINICPM5_MODEL", os.getenv("MINICPM_LLM_MODEL", "MiniCPM5-15B-A2.5B")).strip(),
             vox_model=os.getenv("VOXCPM_MODEL", "VoxCPM2").strip(),
             mock_mode=mock_mode,

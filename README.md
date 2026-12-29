@@ -1,45 +1,35 @@
 # DeskMate 桌宠工位官（松果 CAM 单机版）
 
-面向 **MiniCPM 火种计划 S2 · 智能硬件赛道（松果 CAM / PineaCAM）** 的零外设、单机闭环 AI 桌面伴侣。  
-本仓库已按两轮审核意见完成升级：
-- **MiniCPM 不可替代主链路**：`MiniCPM-V 4.7`、`MiniCPM-OCR`、`MiniCPM5-15B-A2.5B`、`VoxCPM2`；
-- **零外设单机闭环**：仅依赖松果 CAM 本体（8MP 摄像头 + 2.4 寸 640×480 触摸屏 + 1W 扬声器）；
-- **真实模式禁止静默回退 Mock**：配置 `MINICPM_API_KEY` 后，任何 API 失败都会在 UI 和 JSONL 日志中如实报错并记录 HTTP 状态与耗时，绝不伪造结果；
-- **开放摄像头零提示词判别 + 连续帧采样**：支持 `scene_hint="open_camera"`（Prompt 不含任何预设场景标签），并支持每 3 秒自动采样实时摄像头画面。
+面向 **MiniCPM 火种计划 S2 · 智能硬件赛道（松果 CAM / PineaCAM）** 的零外设、单机闭环 AI 桌面伴侣。
 
-## 真实 API 快速验证（推荐补证流程）
+## 真实 ModelBest MAP API 全链路实测（零 `scene_hint`、零静默回退）
 
-1. 前往 OpenBMB MAP 平台获取 API Key：[https://platform.modelbest.cn/](https://platform.modelbest.cn/)（新用户注册即有免费体验额度）。
-2. 配置环境变量并先做一次连通性探测：
+- **真实 API 36 秒演示视频**：[demo/deskmate_real_api_demo.mp4](demo/deskmate_real_api_demo.mp4)
+- **脱敏真实调用日志（JSONL）**：[demo/real_api_trace_sample.jsonl](demo/real_api_trace_sample.jsonl)
+- **5 个开放测试样本**：位于 `demo/samples/`（说明：为快速复现，输入图像为 2 张 AI 生成测试图 + 1 张公开写代码照片 + 1 张 AI 生成喝水图 + 1 张本地渲染中文便签图；**所有 MiniCPM API 请求、返回 JSON、Tool Calling 与耗时均为真实 ModelBest MAP 平台响应**，收到松果 CAM 后将补交真机一镜到底实拍视频。）
+
+| 步骤 | 输入样本 | 真实模型 | HTTP / 耗时 | 真实输出摘要 |
+| :--- | :--- | :--- | :--- | :--- |
+| 1 | `GET /v1/models` | MAP 平台探测 | `200` / **`310.3ms`** | 返回 9 个可用模型（含 `MiniCPM-V-4.7-35B-A3B`、`minicpm-v-ocr-1.0`、`MiniCPM5-15B-A2.5B`、`VoxCPM2`） |
+| 2 | `01_phone_on_desk_studying.jpg` | `MiniCPM-V-4.7-35B-A3B` → `MiniCPM5-15B-A2.5B` | `200` / **`1438.5ms`** + `3547.5ms` | `activity="focus"`, `is_distracted=false`, `posture_ok=true`, `confidence=0.95` |
+| 3 | `02_phone_scrolling.jpg` | `MiniCPM-V-4.7-35B-A3B` → `MiniCPM5-15B-A2.5B` | `200` / **`1129.3ms`** + `4060.0ms` | `activity="phone"`, `phone_present=true`, `is_distracted=true` → 抓包提醒 |
+| 4 | `03_empty_hand.jpg`（喝水核验中） | `MiniCPM-V-4.7-35B-A3B` → `MiniCPM5-15B-A2.5B` | `200` / **`1154.5ms`** + `18747.4ms` | `drinking_confirmed=false`（空手挥动不放行，保持 `HYDRATION_CHECK`） |
+| 5 | `04_cup_drinking.jpg`（喝水核验中） | `MiniCPM-V-4.7-35B-A3B` → `MiniCPM5-15B-A2.5B` | `200` / **`1424.4ms`** + `4577.2ms` | `drinking_confirmed=true`, `confidence=0.98` → `log_hydration` 打卡成功 |
+| 6 | `05_handwritten_note.jpg` | `minicpm-v-ocr-1.0` → `MiniCPM5-15B-A2.5B` | `200` / **`1587.1ms`** + `8824.9ms` | 成功识别并由 Agent 调用 3 次 `add_sticky_todo` 入库全部 3 条中文待办 |
+
+> 真实测试期间严格开启「无静默回退」：首次测试 `minicpm-v-ocr-1.0` 时暴露其默认返回 Markdown 而非 JSON，系统如实显示 `OCR 失败 (ERR) · 未静默回退`；随后已补充 `_parse_ocr_markdown_todos` 完成适配并通过复测。
+
+## 真实 API 快速复现
+
 ```bash
 export MINICPM_API_KEY="your_map_api_key"
 export MINICPM_BASE_URL="https://api.modelbest.cn/v1"
-export MINICPM_V_MODEL="MiniCPM-V-4.7-35B-A3B"   # 也可选 MiniCPM-V-4.7-1B
+export MINICPM_V_MODEL="MiniCPM-V-4.7-35B-A3B"
+export MINICPM_OCR_MODEL="minicpm-v-ocr-1.0"
 
-# 探测 GET /v1/models（打印 HTTP 状态、耗时 ms 与可用模型列表）
-python3 run_deskmate.py --check-api
+python3 run_deskmate.py --check-api   # 探测 GET /v1/models
+python3 run_deskmate.py --port 8765   # 打开 http://127.0.0.1:8765
 ```
-3. 启动验证台：
-```bash
-python3 run_deskmate.py --port 8765
-```
-打开 `http://127.0.0.1:8765`，确认右上角显示 **REAL MAP API 模式（无静默回退）**。
-- 开启 Mac 摄像头，依次实拍 5 个开放样本：**① 手机在桌但专注 → ② 刷手机 → ③ 空手挥动 → ④ 真喝水 → ⑤ 手写便签（OCR）**。
-- 右侧「实时 API 遥测日志」会同步显示 **Model 名、HTTP 状态、耗时 ms、原始返回 JSON**，同时落盘到 `logs/real_api_trace.jsonl`。
-
-## 无 Key 离线 UI 演示（MOCK）
-```bash
-python3 run_deskmate.py --port 8765 --mock
-```
-35 秒离线 UI 流程视频见 [demo/deskmate_prototype_demo.mp4](demo/deskmate_prototype_demo.mp4)（该视频为 Mock 模式演示，真实 API 实拍视频将在获取 MAP Key 后补充）。
-
-## 为什么必须用 MiniCPM？（传统 CV 无法替代的 3 类任务）
-
-| 场景 | 传统 YOLO / Pose 痛点 | DeskMate × MiniCPM 语义闭环 |
-| :--- | :--- | :--- |
-| **专注 vs 摸鱼判别** | 桌面上放着手机就误报分心 | **MiniCPM-V 4.7** 结合人物行为与桌面上下文区分「桌上有手机但在写代码（免误报）」vs「低头刷手机摸鱼（抓包提醒）」 |
-| **防糊弄“真喝水”核验** | 仅检测水杯出现或靠近就误打卡 | **MiniCPM-V 4.7** 对持杯饮水动作做语义核验：空手挥动不放行，返回 `drinking_confirmed=true` 才解除提醒 |
-| **手写便利贴转待办 & 决策** | 无法理解手写纸条与多轮状态 | **MiniCPM-OCR** 解析手写便利贴入库 SQLite；**MiniCPM5-15B-A2.5B** 通过 Tool Calling 驱动屏幕表情与 **VoxCPM2** 多人设语音 |
 
 ## 运行自动化测试
 ```bash

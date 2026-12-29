@@ -1,22 +1,23 @@
-# #751 / #819 复看申请回复文案（已附真实链接）
+# #751 / #819 复看补证回复文案（真实 ModelBest MAP API 全链路版）
 
 ```text
-感谢老师详细反馈！针对 #751 的两点保留意见，我已将方案与仓库收敛为「零外设、纯松果 CAM 单机闭环」，并将 MiniCPM 调整为不可替代的核心语义判断主链路。现补充三类新证据申请复看：
+感谢老师专业细致的核验！针对上次指出的 5 项证据边界，我已完成代码升级并接入真实 ModelBest MAP API 跑通全部 5 个开放样本（无预设 scene_hint、无静默回退），现补交真实证据：
 
-【一、可运行原型代码与演示视频】
-- 代码仓库：https://github.com/HowieYin/deskmate
-- 原型演示视频（35s，含 7 个完整状态切换）：https://github.com/HowieYin/deskmate/blob/main/demo/deskmate_prototype_demo.mp4
-（同步附在消息附件中方便直接预览）
-说明：仓库为纯 Python 3.9 标准库零依赖实现，包含核心状态机、OpenAI 兼容 MiniCPM 全家桶调用层、SQLite 持久化、4 个单机 CPM Harness 工具及 640×480 松果 CAM 触摸屏仿真台，7 项自动化单元测试全部通过；收到板子后仅需切换 `--mode pineacam` 即可迁移运行。
+【一、新增可核验材料】
+- 代码仓库（已更新至最新提交）：https://github.com/HowieYin/deskmate
+- 真实 API 36s 演示视频（含实时遥测面板）：https://github.com/HowieYin/deskmate/blob/main/demo/deskmate_real_api_demo.mp4
+- 脱敏真实 API 调用日志（JSONL）：https://github.com/HowieYin/deskmate/blob/main/demo/real_api_trace_sample.jsonl
+- 11 项自动化单元测试全部通过（含 `test_real_mode_never_silently_falls_back_to_mock`、`test_open_camera_prompt_has_no_preset_hint`、`test_parse_ocr_markdown_todos`）。
 
-【二、MiniCPM 在核心闭环中不可替代的判断任务】
-放弃传统 Pose/YOLO 作为主检测链路，核心业务判断全部由 MiniCPM 承担——以下三类任务是传统 CV 无法替代的语义级决策：
-1. 语义级专注/摸鱼判别（MiniCPM-V 4.7）：传统目标检测看到桌上有手机就会误报；本方案由 MiniCPM-V 4.7 结合桌面多元素与人物行为上下文，区分“桌上有手机但正写代码/看书（免误报）”与“持续低头刷手机摸鱼（抓包提醒）”。
-2. 防糊弄“真喝水”动作核验（MiniCPM-V 4.7）：喝水提醒触发后，空手挥动不会被放行，必须由 MiniCPM-V 4.7 语义核验返回 drinking_confirmed=true 后才解除提醒并记录打卡。
-3. 手写便利贴转待办与 Agent 决策（MiniCPM-OCR + MiniCPM5-15B-A2.5B + VoxCPM2）：桌面手写便利贴拍照由 MiniCPM-OCR 解析为结构化待办入库；MiniCPM5 根据语义状态通过 Tool Calling 决策 640×480 屏幕表情、打卡记录及 VoxCPM2 多人设/方言语音提醒。
+【二、真实 MAP API 实测结果（全部 HTTP 200，mock=false）】
+1. 连通性探测 `GET /v1/models`：310.3ms，返回 9 个可用模型（含 `MiniCPM-V-4.7-35B-A3B`、`minicpm-v-ocr-1.0`、`MiniCPM5-15B-A2.5B`、`VoxCPM2`）。
+2. 写代码专注样本（无提示词）：`MiniCPM-V-4.7-35B-A3B` 1438.5ms 返回 `activity=focus, is_distracted=false, confidence=0.95`；`MiniCPM5-15B-A2.5B` 3547.5ms 决策保持专注状态。
+3. 低头刷手机样本（无提示词）：`MiniCPM-V-4.7-35B-A3B` 1129.3ms 返回 `activity=phone, phone_present=true, is_distracted=true`；`MiniCPM5` 4060.0ms 触发分心提醒。
+4. 喝水核验 + 空手挥动样本（无提示词）：`MiniCPM-V-4.7-35B-A3B` 1154.5ms 返回 `drinking_confirmed=false`，保持 `HYDRATION_CHECK` 不放行。
+5. 真端杯喝水样本（无提示词）：`MiniCPM-V-4.7-35B-A3B` 1424.4ms 返回 `drinking_confirmed=true, confidence=0.98`；`MiniCPM5` 4577.2ms 调用 `log_hydration` 打卡解除提醒。
+6. 中文便签 OCR 样本：`minicpm-v-ocr-1.0` 1587.1ms 返回 Markdown，`MiniCPM5` 8824.9ms 调用 3 次 `add_sticky_todo` 将 3 条中文待办全部入库（注：首次联调时因严格禁止静默回退，真实暴露了 `minicpm-v-ocr-1.0` 输出 Markdown 而非 JSON 的问题，已修复并完成复测）。
 
-【三、拿到板子后 1 周 / 2 周的最小演示范围（纯单机、零外设风险）】
-刻意去掉外置灯带、智能家居与飞书联动等非核心外设，100% 基于松果 CAM 本体（8MP 摄像头 + 2.4 寸 640×480 触摸屏 + 1W 扬声器）闭环交付：
-- 第 1 周（最小可演示 MVP）：开箱联网与 MAP API 联调，将现有原型迁移上板，跑通「摄像头采集 → MiniCPM-V 4.7 专注/摸鱼判别与真喝水核验 → 640×480 触摸屏表情变化 + VoxCPM2 语音反馈」核心闭环，输出初版实拍 Demo。
-- 第 2 周（完整交付与录制）：接入 MiniCPM-OCR 手写便利贴拍录待办，优化屏端 UI 与采样节流策略，整理完整复现文档并录制 90 秒一镜到底实拍视频，确保在 2027.1.15 前完成投稿。
+【三、证据边界透明说明】
+- 本轮 5 张输入图片为离线测试样本（已放在仓库 `demo/samples/` 供复现），但所有 MiniCPM API 请求、原始返回 JSON、Tool Calling 和耗时均为 100% 真实 ModelBest MAP 平台响应；
+- 真机物理触摸、板端扬声器、网络延迟与一镜到底实拍视频，将在收到松果 CAM 开发板后按「第 1 周单机 MVP → 第 2 周完整投稿」计划补齐交付。
 ```

@@ -122,7 +122,7 @@
       align-items: start;
     }
     @media (max-width: 700px) { .cam-layout { grid-template-columns: 1fr; } }
-    video#webcam {
+    video#webcam, img#samplePreview {
       width: 220px;
       height: 165px;
       border-radius: 10px;
@@ -130,6 +130,14 @@
       border: 1px solid var(--border);
       object-fit: cover;
       display: block;
+    }
+    img#samplePreview { display: none; }
+    .preview-wrap { position: relative; width: 220px; }
+    .preview-tag {
+      position: absolute; top: 6px; left: 6px;
+      background: rgba(15,23,42,0.82); color: #e2e8f0;
+      font-size: 10px; padding: 2px 6px; border-radius: 6px;
+      border: 1px solid var(--border);
     }
     .btn-col { display: flex; flex-direction: column; gap: 7px; }
     .btn-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px; }
@@ -233,9 +241,15 @@
       <div class="card">
         <h2>📷 实时摄像头开放判别（零预设提示词） <span id="autoStatus" class="voice-hint">手动抓拍</span></h2>
         <div class="cam-layout">
-          <video id="webcam" autoplay playsinline muted></video>
+          <div class="preview-wrap">
+            <video id="webcam" autoplay playsinline muted></video>
+            <img id="samplePreview" alt="测试图预览" />
+            <span id="previewTag" class="preview-tag">未开启输入</span>
+          </div>
           <div class="btn-col">
             <button class="good" onclick="toggleWebcam()" id="camBtn">开启 Mac 摄像头</button>
+            <input type="file" id="sampleUpload" accept="image/*" style="display:none" onchange="handleSampleUpload(event)" />
+            <button onclick="document.getElementById('sampleUpload').click()">🖼️ 导入测试图（开放判别）</button>
             <button class="primary" onclick="openCameraCheck()">📷 抓拍开放判别（无提示词）</button>
             <button onclick="toggleAutoLoop()" id="autoBtn">⏱️ 开启连续自动监控（每 3 秒）</button>
             <button class="warn" onclick="touchAction('scan_note')">📝 拍手写便签（MiniCPM-OCR）</button>
@@ -296,6 +310,7 @@
     let latestState = null;
     let lastSpokenSeq = 0;
     let webcamStream = null;
+    let uploadedImageB64 = null;
     let autoTimer = null;
     let animTick = 0;
 
@@ -324,10 +339,27 @@
       }
     }
 
+    function handleSampleUpload(event) {
+      const file = event.target.files && event.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        uploadedImageB64 = reader.result;
+        const img = document.getElementById('samplePreview');
+        const video = document.getElementById('webcam');
+        const tag = document.getElementById('previewTag');
+        img.src = uploadedImageB64;
+        img.style.display = 'block';
+        video.style.display = 'none';
+        tag.textContent = `测试图: ${file.name}`;
+      };
+      reader.readAsDataURL(file);
+    }
+
     async function openCameraCheck() {
       const imageB64 = captureWebcamFrame();
       if (!imageB64 && latestState && !latestState.mock_mode) {
-        alert('请先点击「开启 Mac 摄像头」再进行开放判别抓拍！');
+        alert('请先开启 Mac 摄像头或导入测试图，再进行开放判别抓拍！');
         return;
       }
       await frameAction('open_camera', imageB64);
@@ -370,12 +402,17 @@
         webcamStream.getTracks().forEach(t => t.stop());
         webcamStream = null;
         btn.textContent = '开启 Mac 摄像头';
+        document.getElementById('previewTag').textContent = uploadedImageB64 ? '已加载测试图' : '未开启输入';
         return;
       }
       try {
         webcamStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        uploadedImageB64 = null;
+        document.getElementById('samplePreview').style.display = 'none';
+        video.style.display = 'block';
         video.srcObject = webcamStream;
         btn.textContent = '关闭摄像头';
+        document.getElementById('previewTag').textContent = '实时摄像头';
       } catch (e) {
         alert('无法访问摄像头: ' + e.message);
       }
@@ -406,6 +443,7 @@
     }
 
     function captureWebcamFrame() {
+      if (uploadedImageB64) return uploadedImageB64;
       const video = document.getElementById('webcam');
       if (!webcamStream || !video.videoWidth) return null;
       const c = document.createElement('canvas');

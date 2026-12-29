@@ -97,6 +97,14 @@ class DeskMateTestCase(unittest.TestCase):
         self.assertFalse(muted2)
         self.assertEqual(self.engine.screen.expression, "focus")
 
+    def test_parse_ocr_markdown_todos(self) -> None:
+        md = "# 今日待办\n\n1. 完成松果CAM真机联调\n2. 补交真实API实测视频\n3. 1月15日前提交火种计划"
+        todos = MiniCPMClient._parse_ocr_markdown_todos(md)
+        self.assertEqual(
+            todos,
+            ["完成松果CAM真机联调", "补交真实API实测视频", "1月15日前提交火种计划"],
+        )
+
     def test_open_camera_prompt_has_no_preset_hint(self) -> None:
         prompt, hint_used = MiniCPMClient._build_open_vision_prompt("open_camera", {"mode": "FOCUS"})
         self.assertFalse(hint_used)
