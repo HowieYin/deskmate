@@ -3,6 +3,7 @@ __pycache__/
 *$py.class
 *.sqlite3
 *.db
+logs/*.jsonl
 .env
 .DS_Store
 .vscode/

@@ -78,6 +78,11 @@ class DeskMateWebServer:
                     self._send_json(200, engine.get_full_state())
                     return
 
+                if path == "/api/probe":
+                    res = engine.probe_api()
+                    self._send_json(200, {"probe": res, "state": engine.get_full_state()})
+                    return
+
                 self._send_json(404, {"error": "Not found"})
 
             def do_POST(self) -> None:  # noqa: N802
@@ -90,7 +95,7 @@ class DeskMateWebServer:
 
                 if path == "/api/trigger/frame":
                     event = FrameSampleEvent(
-                        scene_hint=str(body.get("scene_hint", "focus")),
+                        scene_hint=str(body.get("scene_hint", "open_camera")),
                         image_b64=body.get("image_b64"),
                         meta=body.get("meta") if isinstance(body.get("meta"), dict) else {},
                     )

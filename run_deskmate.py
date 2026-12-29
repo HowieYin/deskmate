@@ -4,11 +4,11 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 import time
 
-# Ensure package imports work when executed directly
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
@@ -28,12 +28,19 @@ def main() -> int:
     parser.add_argument("--host", default="127.0.0.1", help="Web 仿真台监听地址")
     parser.add_argument("--port", type=int, default=8765, help="Web 仿真台端口")
     parser.add_argument("--mock", action="store_true", help="强制使用本地 Mock 模型响应")
+    parser.add_argument("--check-api", action="store_true", help="探测 GET /v1/models 检查真实 MAP API 连通性并退出")
     parser.add_argument("--db", default=None, help="SQLite 数据库路径")
     args = parser.parse_args()
 
     config = DeskMateConfig.from_env(force_mock=True if args.mock else None, db_path=args.db)
-    store = DeskMateStore(config.db_path)
     client = MiniCPMClient(config)
+
+    if args.check_api:
+        result = client.list_models()
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0 if result.get("ok") else 1
+
+    store = DeskMateStore(config.db_path)
     hal = PineaCAMHardwareAdapter() if args.mode == "pineacam" else SimHardwareAdapter()
     engine = DeskMateEngine(config=config, store=store, client=client, hal=hal)
 
@@ -48,8 +55,8 @@ def main() -> int:
             store.close()
 
     server = DeskMateWebServer(engine=engine, host=args.host, port=args.port)
-    mode_label = "MOCK 演示模式" if config.mock_mode else "真实 MAP API 模式"
-    print(f"[DeskMate] 仿真台已启动: http://{args.host}:{server.actual_port} ({mode_label})")
+    mode_label = "MOCK 演示模式" if config.mock_mode else "REAL MAP API 模式（无静默回退）"
+    print(f"[DeskMate] 验证台已启动: http://{args.host}:{server.actual_port} ({mode_label})")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

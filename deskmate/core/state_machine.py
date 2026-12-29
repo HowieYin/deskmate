@@ -1,4 +1,4 @@
-"""DeskMateEngine: MiniCPM-first semantic orchestration state machine (single-board 松果 CAM)."""
+"""DeskMateEngine: MiniCPM-first semantic orchestration with strict real-mode telemetry."""
 
 from __future__ import annotations
 
@@ -30,8 +30,18 @@ class DeskMateEngine:
         self.hal = hal
         self.harness = CPMHarnessRuntime(config=config, store=store, client=client, hal=hal)
         self._lock = threading.Lock()
+        self.last_telemetry: list[dict[str, Any]] = []
         self.screen = ScreenState(persona=config.persona)
         self.hal.render_screen(self.screen)
+
+    def _record_telemetry(self, entry: dict[str, Any]) -> None:
+        item = {
+            "ts": time.time(),
+            **entry,
+        }
+        self.last_telemetry.insert(0, item)
+        if len(self.last_telemetry) > 12:
+            self.last_telemetry = self.last_telemetry[:12]
 
     def _state_snapshot(self) -> dict[str, Any]:
         return {
@@ -50,6 +60,9 @@ class DeskMateEngine:
                 "screen": asdict(self.screen),
                 "metrics": self.store.get_metrics(),
                 "mock_mode": self.config.mock_mode,
+                "strict_real_mode": self.config.strict_real_mode,
+                "base_url": self.config.base_url,
+                "trace_log_path": self.config.trace_log_path,
                 "models": {
                     "vision": self.config.v_model,
                     "ocr": self.config.ocr_model,
@@ -58,7 +71,25 @@ class DeskMateEngine:
                 },
                 "todos": self.store.list_todos(),
                 "events": self.store.get_recent_events(limit=18),
+                "telemetry": list(self.last_telemetry),
             }
+
+    def probe_api(self) -> dict[str, Any]:
+        res = self.client.list_models()
+        with self._lock:
+            self._record_telemetry(
+                {
+                    "stage": "probe_models",
+                    "model": "GET /models",
+                    "ok": res.get("ok", False),
+                    "mock": res.get("mock", self.config.mock_mode),
+                    "http_status": res.get("http_status"),
+                    "latency_ms": res.get("latency_ms", 0.0),
+                    "raw_json": {"models": res.get("models", [])[:15]},
+                    "error": res.get("error", ""),
+                }
+            )
+        return res
 
     def handle_frame_sample(self, event: FrameSampleEvent) -> dict[str, Any]:
         with self._lock:
@@ -69,7 +100,6 @@ class DeskMateEngine:
                 return self._run_ocr_flow(event.image_b64, source="camera_ocr")
 
             # 2) Core semantic understanding with MiniCPM-V 4.7
-            self.store.increment_metric("focus_checks", 1)
             image_b64 = event.image_b64 or self.hal.capture_frame_b64()
             observation = self.client.analyze_desk_scene(
                 image_b64=image_b64,
@@ -78,6 +108,46 @@ class DeskMateEngine:
             )
             observation["type"] = "vision"
 
+            self._record_telemetry(
+                {
+                    "stage": "vision",
+                    "model": observation.get("model", self.config.v_model),
+                    "ok": observation.get("ok", True),
+                    "mock": observation.get("mock", self.config.mock_mode),
+                    "http_status": observation.get("http_status"),
+                    "latency_ms": observation.get("latency_ms", 0.0),
+                    "scene_hint_used": observation.get("scene_hint_used", False),
+                    "raw_json": {
+                        k: v
+                        for k, v in observation.items()
+                        if k not in ("raw_response", "raw_body", "type")
+                    },
+                    "error": observation.get("error", ""),
+                }
+            )
+
+            # Strict real mode: surface error explicitly, NEVER silently fall back to mock
+            if observation.get("ok") is False:
+                status_label = observation.get("http_status") or "ERR"
+                self.screen.expression = "staring"
+                self.screen.status_text = f"API 调用失败 ({status_label}) · 未静默回退"
+                self.screen.speech_bubble = ""
+                self.hal.render_screen(self.screen)
+                self.store.log_event(
+                    source="camera->api_error",
+                    event_type=event.scene_hint,
+                    model_used=str(observation.get("model", self.config.v_model)),
+                    payload=observation,
+                    action_taken=f"真实调用失败（未回退 Mock）: {observation.get('error', '')}",
+                )
+                return {
+                    "ok": False,
+                    "observation": observation,
+                    "error": observation.get("error", "API error"),
+                    "state": self._state_snapshot(),
+                }
+
+            self.store.increment_metric("focus_checks", 1)
             if observation.get("phone_present") and not observation.get("is_distracted"):
                 self.store.increment_metric("false_alarms_avoided", 1)
             elif observation.get("activity") == "phone" and observation.get("is_distracted"):
@@ -86,23 +156,56 @@ class DeskMateEngine:
                 self.store.increment_metric("posture_fixes", 1)
 
             # 3) Tool-calling decision with MiniCPM5-15B-A2.5B
-            tool_calls = self.client.decide_agent_actions(
+            tool_calls, agent_tel = self.client.decide_agent_actions(
                 state_snapshot=self._state_snapshot(),
                 observation=observation,
                 tools=get_tool_schemas(),
             )
+            self._record_telemetry(
+                {
+                    "stage": "agent",
+                    "model": agent_tel.get("model", self.config.llm_model),
+                    "ok": agent_tel.get("ok", True),
+                    "mock": agent_tel.get("mock", self.config.mock_mode),
+                    "http_status": agent_tel.get("http_status"),
+                    "latency_ms": agent_tel.get("latency_ms", 0.0),
+                    "raw_json": {"tool_calls": tool_calls},
+                    "error": agent_tel.get("error", ""),
+                }
+            )
+            if agent_tel.get("ok") is False:
+                self.screen.expression = "staring"
+                self.screen.status_text = f"Agent 调用失败 ({agent_tel.get('http_status') or 'ERR'})"
+                self.hal.render_screen(self.screen)
+                self.store.log_event(
+                    source="agent->api_error",
+                    event_type=event.scene_hint,
+                    model_used=str(agent_tel.get("model", self.config.llm_model)),
+                    payload={"observation": observation, "agent_telemetry": agent_tel},
+                    action_taken=f"Agent 调用失败（未回退 Mock）: {agent_tel.get('error', '')}",
+                )
+                return {
+                    "ok": False,
+                    "observation": observation,
+                    "agent_telemetry": agent_tel,
+                    "error": agent_tel.get("error", "Agent API error"),
+                    "state": self._state_snapshot(),
+                }
+
             tool_results = self.harness.execute_batch(tool_calls, self.screen)
             action_summary = ", ".join(tc.get("name", "") for tc in tool_calls)
 
             self.store.log_event(
                 source="camera->minicpm",
                 event_type=event.scene_hint,
-                model_used=f"{self.config.v_model} -> {self.config.llm_model}",
+                model_used=f"{observation.get('model', self.config.v_model)} -> {agent_tel.get('model', self.config.llm_model)}",
                 payload={"observation": observation, "tool_calls": tool_calls},
                 action_taken=f"{observation.get('summary', '')} [{action_summary}]",
             )
             return {
+                "ok": True,
                 "observation": observation,
+                "agent_telemetry": agent_tel,
                 "tool_results": tool_results,
                 "state": self._state_snapshot(),
             }
@@ -112,21 +215,61 @@ class DeskMateEngine:
         observation = dict(ocr_result)
         observation["type"] = "ocr"
 
-        tool_calls = self.client.decide_agent_actions(
+        self._record_telemetry(
+            {
+                "stage": "ocr",
+                "model": ocr_result.get("model", self.config.ocr_model),
+                "ok": ocr_result.get("ok", True),
+                "mock": ocr_result.get("mock", self.config.mock_mode),
+                "http_status": ocr_result.get("http_status"),
+                "latency_ms": ocr_result.get("latency_ms", 0.0),
+                "raw_json": {k: v for k, v in ocr_result.items() if k not in ("raw_response", "raw_body")},
+                "error": ocr_result.get("error", ""),
+            }
+        )
+
+        if ocr_result.get("ok") is False:
+            self.screen.expression = "staring"
+            self.screen.status_text = f"OCR 失败 ({ocr_result.get('http_status') or 'ERR'}) · 未静默回退"
+            self.hal.render_screen(self.screen)
+            self.store.log_event(
+                source=f"{source}->api_error",
+                event_type="sticky_note_ocr",
+                model_used=str(ocr_result.get("model", self.config.ocr_model)),
+                payload=ocr_result,
+                action_taken=f"OCR 调用失败（未回退 Mock）: {ocr_result.get('error', '')}",
+            )
+            return {"ok": False, "ocr": ocr_result, "error": ocr_result.get("error", "OCR error")}
+
+        tool_calls, agent_tel = self.client.decide_agent_actions(
             state_snapshot=self._state_snapshot(),
             observation=observation,
             tools=get_tool_schemas(),
+        )
+        self._record_telemetry(
+            {
+                "stage": "agent",
+                "model": agent_tel.get("model", self.config.llm_model),
+                "ok": agent_tel.get("ok", True),
+                "mock": agent_tel.get("mock", self.config.mock_mode),
+                "http_status": agent_tel.get("http_status"),
+                "latency_ms": agent_tel.get("latency_ms", 0.0),
+                "raw_json": {"tool_calls": tool_calls},
+                "error": agent_tel.get("error", ""),
+            }
         )
         tool_results = self.harness.execute_batch(tool_calls, self.screen)
         self.store.log_event(
             source=source,
             event_type="sticky_note_ocr",
-            model_used=f"{self.config.ocr_model} -> {self.config.llm_model}",
+            model_used=f"{ocr_result.get('model', self.config.ocr_model)} -> {agent_tel.get('model', self.config.llm_model)}",
             payload={"ocr": ocr_result, "tool_calls": tool_calls},
             action_taken=f"解析并新增 {len(ocr_result.get('todos', []))} 条待办",
         )
         return {
+            "ok": True,
             "ocr": ocr_result,
+            "agent_telemetry": agent_tel,
             "tool_results": tool_results,
             "state": self._state_snapshot(),
         }
@@ -221,6 +364,7 @@ class DeskMateEngine:
 
             if action == "reset_demo":
                 self.store.reset_all()
+                self.last_telemetry = []
                 self.screen = ScreenState(persona=self.config.persona)
                 self.hal.render_screen(self.screen)
                 return {"reset": True}

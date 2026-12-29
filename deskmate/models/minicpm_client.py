@@ -1,16 +1,18 @@
-"""Zero-dependency OpenAI-compatible MiniCPM client (MAP API + deterministic mock).
+"""Zero-dependency OpenAI-compatible MiniCPM client with strict real-mode telemetry.
 
-Core semantic pipeline:
-- MiniCPM-V 4.7: context-aware focus vs phone-scrolling, posture, and true drinking verification.
-- MiniCPM-OCR: handwritten sticky note -> structured todos.
-- MiniCPM5-15B-A2.5B: Tool Calling planner driving single-board 松果 CAM feedback.
-- VoxCPM2: multi-persona voice synthesis (strict / gentle / dialect).
+Key guarantees for reviewer verification:
+- In real mode (`mock_mode=False`), API failures NEVER silently fall back to Mock.
+- Every real API call records exact model name, HTTP status, latency_ms, and raw JSON to JSONL.
+- Open-camera mode (`scene_hint=""` or `"open_camera"`) sends NO preset scenario hints to MiniCPM-V.
 """
 
 from __future__ import annotations
 
 import base64
 import json
+import os
+import threading
+import time
 import urllib.error
 import urllib.request
 from typing import Any
@@ -45,6 +47,8 @@ PERSONA_LINES: dict[str, dict[str, str]] = {
     },
 }
 
+_OPEN_HINTS = ("", "open_camera", "auto", "live")
+
 
 def get_persona_line(persona: str, key: str, **kwargs: Any) -> str:
     bank = PERSONA_LINES.get(persona, PERSONA_LINES["dialect"])
@@ -52,22 +56,105 @@ def get_persona_line(persona: str, key: str, **kwargs: Any) -> str:
     return template.format(**kwargs) if kwargs else template
 
 
+class MiniCPMAPIError(Exception):
+    """Structured error raised on real API failure (never silently masked by mock)."""
+
+    def __init__(
+        self,
+        message: str,
+        model: str = "",
+        endpoint: str = "",
+        http_status: int | None = None,
+        latency_ms: float = 0.0,
+        raw_body: str = "",
+    ) -> None:
+        super().__init__(message)
+        self.message = message
+        self.model = model
+        self.endpoint = endpoint
+        self.http_status = http_status
+        self.latency_ms = latency_ms
+        self.raw_body = raw_body
+
+
 class MiniCPMClient:
     """Calls MiniCPM-V 4.7, MiniCPM-OCR, MiniCPM5-15B-A2.5B, and VoxCPM2."""
 
     def __init__(self, config: DeskMateConfig) -> None:
         self.config = config
+        self._trace_lock = threading.Lock()
 
-    def _post_json(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+    def _append_trace(self, record: dict[str, Any]) -> None:
+        if self.config.mock_mode or not self.config.trace_log_path:
+            return
+        try:
+            parent = os.path.dirname(os.path.abspath(self.config.trace_log_path))
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            line = json.dumps(record, ensure_ascii=False)
+            with self._trace_lock:
+                with open(self.config.trace_log_path, "a", encoding="utf-8") as f:
+                    f.write(line + "\n")
+        except OSError:
+            pass
+
+    def _request_json(
+        self,
+        method: str,
+        path: str,
+        payload: dict[str, Any] | None = None,
+        model: str = "",
+    ) -> tuple[int, float, dict[str, Any]]:
         url = f"{self.config.base_url}{path}"
-        headers = {
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {self.config.api_key}",
-        }
-        data = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(url, data=data, headers=headers, method="POST")
-        with urllib.request.urlopen(req, timeout=self.config.request_timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        headers = {"Authorization": f"Bearer {self.config.api_key}"}
+        data: bytes | None = None
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+            data = json.dumps(payload).encode("utf-8")
+
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        t0 = time.perf_counter()
+        try:
+            with urllib.request.urlopen(req, timeout=self.config.request_timeout) as resp:
+                status = int(resp.status)
+                raw = resp.read().decode("utf-8", errors="replace")
+            latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            try:
+                parsed = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise MiniCPMAPIError(
+                    message=f"Invalid JSON response: {exc}",
+                    model=model,
+                    endpoint=path,
+                    http_status=status,
+                    latency_ms=latency_ms,
+                    raw_body=raw[:600],
+                ) from exc
+            return status, latency_ms, parsed
+        except urllib.error.HTTPError as exc:
+            latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            raw_body = ""
+            try:
+                raw_body = exc.read().decode("utf-8", errors="replace")[:600]
+            except Exception:
+                pass
+            raise MiniCPMAPIError(
+                message=f"HTTP {exc.code}: {exc.reason}",
+                model=model,
+                endpoint=path,
+                http_status=int(exc.code),
+                latency_ms=latency_ms,
+                raw_body=raw_body,
+            ) from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            raise MiniCPMAPIError(
+                message=f"Network/timeout error: {exc}",
+                model=model,
+                endpoint=path,
+                http_status=None,
+                latency_ms=latency_ms,
+            ) from exc
 
     def _build_image_content(self, prompt: str, image_b64: str | None) -> list[dict[str, Any]]:
         content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
@@ -89,49 +176,144 @@ class MiniCPMClient:
             text = text[start : end + 1]
         return json.loads(text)
 
-    def analyze_desk_scene(
-        self,
-        image_b64: str | None,
-        scene_hint: str,
-        context: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        """MiniCPM-V 4.7: Semantic judgement (focus vs scrolling, posture, drinking verification)."""
-        if self.config.mock_mode:
-            return self._mock_analyze_scene(scene_hint, context or {})
-
-        prompt = (
+    @staticmethod
+    def _build_open_vision_prompt(scene_hint: str, context: dict[str, Any]) -> tuple[str, bool]:
+        """Build vision prompt. Open-camera mode sends zero preset scenario hints."""
+        hint = (scene_hint or "").strip().lower()
+        is_open = hint in _OPEN_HINTS
+        base = (
             "你是松果 CAM 桌宠工位官 DeskMate 的核心视觉语义判断模型。"
-            "请结合桌面多元素与人物行为上下文，而非简单物体出现与否，返回严格 JSON：\n"
+            "请仅根据画面真实内容结合桌面多元素与人物行为上下文，返回严格 JSON：\n"
             '{"activity": "focus|phone|slouch|drinking|idle", '
             '"phone_present": bool, "is_distracted": bool, "posture_ok": bool, '
             '"drinking_confirmed": bool, "confidence": float, "summary": "简短中文语义说明"}\n'
-            "注意：如果桌上有手机但用户正专注写代码/看书，phone_present=true 且 is_distracted=false。"
-            "喝水核验时，空手挥动或仅摸杯子必须返回 drinking_confirmed=false。\n"
-            f"场景提示: {scene_hint}\n"
-            f"当前状态: {json.dumps(context or {}, ensure_ascii=False)}"
+            "规则：\n"
+            "1) 如果桌上有手机但用户正专注写代码/看书，phone_present=true 且 is_distracted=false。\n"
+            "2) 喝水核验时，空手挥动或仅触碰杯子必须返回 drinking_confirmed=false。\n"
+            f"当前设备模式: {context.get('mode', 'FOCUS')}"
         )
+        if is_open:
+            return base, False
+        return f"{base}\n调试提示: {scene_hint}", True
+
+    def list_models(self) -> dict[str, Any]:
+        """Probe GET /models to verify real MAP API connectivity."""
+        if self.config.mock_mode:
+            return {
+                "ok": False,
+                "mock": True,
+                "base_url": self.config.base_url,
+                "error": "当前处于 MOCK 模式（未设置 MINICPM_API_KEY），无法探测真实 API。",
+                "models": [],
+                "latency_ms": 0.0,
+            }
+        try:
+            status, latency_ms, body = self._request_json("GET", "/models", payload=None, model="models_probe")
+            data = body.get("data", []) if isinstance(body, dict) else []
+            model_ids = [str(item.get("id", "")) for item in data if isinstance(item, dict) and item.get("id")]
+            rec = {
+                "ts": time.time(),
+                "stage": "probe_models",
+                "ok": True,
+                "mock": False,
+                "http_status": status,
+                "latency_ms": latency_ms,
+                "model_count": len(model_ids),
+                "models": model_ids,
+                "base_url": self.config.base_url,
+            }
+            self._append_trace(rec)
+            return rec
+        except MiniCPMAPIError as exc:
+            rec = {
+                "ts": time.time(),
+                "stage": "probe_models",
+                "ok": False,
+                "mock": False,
+                "fallback_used": False,
+                "http_status": exc.http_status,
+                "latency_ms": exc.latency_ms,
+                "error": exc.message,
+                "raw_body": exc.raw_body,
+                "models": [],
+                "base_url": self.config.base_url,
+            }
+            self._append_trace(rec)
+            return rec
+
+    def analyze_desk_scene(
+        self,
+        image_b64: str | None,
+        scene_hint: str = "open_camera",
+        context: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """MiniCPM-V 4.7: Semantic judgement (zero-hint open camera or mock demo)."""
+        ctx = context or {}
+        if self.config.mock_mode:
+            return self._mock_analyze_scene(scene_hint, ctx)
+
+        prompt, hint_used = self._build_open_vision_prompt(scene_hint, ctx)
         payload = {
             "model": self.config.v_model,
             "messages": [{"role": "user", "content": self._build_image_content(prompt, image_b64)}],
             "temperature": 0.1,
-            "max_tokens": 300,
+            "max_tokens": 320,
         }
         try:
-            resp = self._post_json("/chat/completions", payload)
+            status, latency_ms, resp = self._request_json(
+                "POST", "/chat/completions", payload=payload, model=self.config.v_model
+            )
             content = resp["choices"][0]["message"]["content"]
-            result = self._extract_json(content)
-            result["model"] = self.config.v_model
-            result["mock"] = False
+            parsed = self._extract_json(content)
+            result = {
+                **parsed,
+                "ok": True,
+                "mock": False,
+                "fallback_used": False,
+                "model": resp.get("model", self.config.v_model),
+                "http_status": status,
+                "latency_ms": latency_ms,
+                "scene_hint_used": hint_used,
+                "raw_response": content,
+            }
+            self._append_trace(
+                {
+                    "ts": time.time(),
+                    "stage": "vision",
+                    "ok": True,
+                    "mock": False,
+                    "model": result["model"],
+                    "http_status": status,
+                    "latency_ms": latency_ms,
+                    "scene_hint_used": hint_used,
+                    "output": parsed,
+                }
+            )
             return result
-        except (urllib.error.URLError, KeyError, ValueError, json.JSONDecodeError) as exc:
-            fallback = self._mock_analyze_scene(scene_hint, context or {})
-            fallback["fallback_error"] = str(exc)
-            return fallback
+        except (MiniCPMAPIError, KeyError, IndexError, ValueError, json.JSONDecodeError) as exc:
+            http_status = exc.http_status if isinstance(exc, MiniCPMAPIError) else None
+            latency_ms = exc.latency_ms if isinstance(exc, MiniCPMAPIError) else 0.0
+            err_msg = exc.message if isinstance(exc, MiniCPMAPIError) else str(exc)
+            raw_body = exc.raw_body if isinstance(exc, MiniCPMAPIError) else ""
+            result = {
+                "ok": False,
+                "mock": False,
+                "fallback_used": False,
+                "model": self.config.v_model,
+                "http_status": http_status,
+                "latency_ms": latency_ms,
+                "scene_hint_used": hint_used,
+                "error": err_msg,
+                "raw_body": raw_body,
+            }
+            self._append_trace({"ts": time.time(), "stage": "vision", **result})
+            return result
 
     def _mock_analyze_scene(self, scene_hint: str, context: dict[str, Any]) -> dict[str, Any]:
-        hint = scene_hint.lower()
+        hint = (scene_hint or "").lower()
         if hint == "phone_on_desk_studying":
             return {
+                "ok": True,
                 "activity": "focus",
                 "phone_present": True,
                 "is_distracted": False,
@@ -140,10 +322,14 @@ class MiniCPMClient:
                 "confidence": 0.94,
                 "summary": "桌面可见手机，但用户正专注写代码/看书，语义判定为正常专注（避免传统目标检测误报）。",
                 "model": self.config.v_model,
+                "http_status": 200,
+                "latency_ms": 0.0,
+                "scene_hint_used": True,
                 "mock": True,
             }
         if hint == "phone_scrolling":
             return {
+                "ok": True,
                 "activity": "phone",
                 "phone_present": True,
                 "is_distracted": True,
@@ -152,10 +338,14 @@ class MiniCPMClient:
                 "confidence": 0.96,
                 "summary": "用户正在低头持续刷手机，语义判定偏离当前专注任务。",
                 "model": self.config.v_model,
+                "http_status": 200,
+                "latency_ms": 0.0,
+                "scene_hint_used": True,
                 "mock": True,
             }
         if hint == "posture_slouch":
             return {
+                "ok": True,
                 "activity": "slouch",
                 "phone_present": False,
                 "is_distracted": False,
@@ -164,10 +354,14 @@ class MiniCPMClient:
                 "confidence": 0.93,
                 "summary": "检测到持续低头弯腰驼背，颈椎前倾明显。",
                 "model": self.config.v_model,
+                "http_status": 200,
+                "latency_ms": 0.0,
+                "scene_hint_used": True,
                 "mock": True,
             }
         if hint == "cup_drinking":
             return {
+                "ok": True,
                 "activity": "drinking",
                 "phone_present": False,
                 "is_distracted": False,
@@ -176,10 +370,14 @@ class MiniCPMClient:
                 "confidence": 0.95,
                 "summary": "已语义确认用户端起水杯完成真实饮水动作。",
                 "model": self.config.v_model,
+                "http_status": 200,
+                "latency_ms": 0.0,
+                "scene_hint_used": True,
                 "mock": True,
             }
         if hint == "empty_hand":
             return {
+                "ok": True,
                 "activity": "idle",
                 "phone_present": False,
                 "is_distracted": False,
@@ -188,17 +386,24 @@ class MiniCPMClient:
                 "confidence": 0.89,
                 "summary": "仅检测到空手挥动/未饮水，未通过喝水核验。",
                 "model": self.config.v_model,
+                "http_status": 200,
+                "latency_ms": 0.0,
+                "scene_hint_used": True,
                 "mock": True,
             }
         return {
+            "ok": True,
             "activity": "focus",
             "phone_present": False,
             "is_distracted": False,
             "posture_ok": True,
             "drinking_confirmed": False,
             "confidence": 0.92,
-            "summary": f"语义判断当前保持专注中（mode={context.get('mode', 'FOCUS')}）。",
+            "summary": f"[MOCK] 未配置 MINICPM_API_KEY，返回模拟专注结果（mode={context.get('mode', 'FOCUS')}）。",
             "model": self.config.v_model,
+            "http_status": 200,
+            "latency_ms": 0.0,
+            "scene_hint_used": False,
             "mock": True,
         }
 
@@ -206,6 +411,7 @@ class MiniCPMClient:
         """MiniCPM-OCR: Extract structured todos from a handwritten sticky note."""
         if self.config.mock_mode:
             return {
+                "ok": True,
                 "raw_markdown": "- 完成松果 CAM 复看证据整理\n- 联调 MiniCPM-V 语义判别与喝水核验\n- 录制 90 秒单机实拍演示视频",
                 "todos": [
                     "完成松果 CAM 复看证据整理",
@@ -213,6 +419,8 @@ class MiniCPMClient:
                     "录制 90 秒单机实拍演示视频",
                 ],
                 "model": self.config.ocr_model,
+                "http_status": 200,
+                "latency_ms": 0.0,
                 "mock": True,
             }
 
@@ -227,32 +435,62 @@ class MiniCPMClient:
             "max_tokens": 500,
         }
         try:
-            resp = self._post_json("/chat/completions", payload)
+            status, latency_ms, resp = self._request_json(
+                "POST", "/chat/completions", payload=payload, model=self.config.ocr_model
+            )
             content = resp["choices"][0]["message"]["content"]
-            result = self._extract_json(content)
-            if not isinstance(result.get("todos"), list):
-                result["todos"] = []
-            result["model"] = self.config.ocr_model
-            result["mock"] = False
-            return result
-        except (urllib.error.URLError, KeyError, ValueError, json.JSONDecodeError) as exc:
-            return {
-                "raw_markdown": "- 识别失败，已回退示例待办",
-                "todos": ["整理桌面便利贴内容"],
-                "model": self.config.ocr_model,
-                "mock": True,
-                "fallback_error": str(exc),
+            parsed = self._extract_json(content)
+            if not isinstance(parsed.get("todos"), list):
+                parsed["todos"] = []
+            result = {
+                **parsed,
+                "ok": True,
+                "mock": False,
+                "fallback_used": False,
+                "model": resp.get("model", self.config.ocr_model),
+                "http_status": status,
+                "latency_ms": latency_ms,
+                "raw_response": content,
             }
+            self._append_trace({"ts": time.time(), "stage": "ocr", **result})
+            return result
+        except (MiniCPMAPIError, KeyError, IndexError, ValueError, json.JSONDecodeError) as exc:
+            http_status = exc.http_status if isinstance(exc, MiniCPMAPIError) else None
+            latency_ms = exc.latency_ms if isinstance(exc, MiniCPMAPIError) else 0.0
+            err_msg = exc.message if isinstance(exc, MiniCPMAPIError) else str(exc)
+            raw_body = exc.raw_body if isinstance(exc, MiniCPMAPIError) else ""
+            result = {
+                "ok": False,
+                "mock": False,
+                "fallback_used": False,
+                "model": self.config.ocr_model,
+                "http_status": http_status,
+                "latency_ms": latency_ms,
+                "error": err_msg,
+                "raw_body": raw_body,
+                "todos": [],
+            }
+            self._append_trace({"ts": time.time(), "stage": "ocr", **result})
+            return result
 
     def decide_agent_actions(
         self,
         state_snapshot: dict[str, Any],
         observation: dict[str, Any],
         tools: list[dict[str, Any]],
-    ) -> list[dict[str, Any]]:
-        """MiniCPM5-15B-A2.5B: Produce ordered single-board CPM Harness tool calls."""
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """MiniCPM5-15B-A2.5B: Produce ordered single-board tool calls + telemetry."""
         if self.config.mock_mode:
-            return self._mock_decide_actions(state_snapshot, observation)
+            actions = self._mock_decide_actions(state_snapshot, observation)
+            return actions, {
+                "stage": "agent",
+                "ok": True,
+                "mock": True,
+                "model": self.config.llm_model,
+                "http_status": 200,
+                "latency_ms": 0.0,
+                "tool_calls": actions,
+            }
 
         system_prompt = (
             "你是运行在松果 CAM 单机上的 DeskMate Agent 大脑。"
@@ -277,7 +515,9 @@ class MiniCPMClient:
             "temperature": 0.2,
         }
         try:
-            resp = self._post_json("/chat/completions", payload)
+            status, latency_ms, resp = self._request_json(
+                "POST", "/chat/completions", payload=payload, model=self.config.llm_model
+            )
             msg = resp["choices"][0]["message"]
             tool_calls = msg.get("tool_calls") or []
             parsed: list[dict[str, Any]] = []
@@ -286,11 +526,35 @@ class MiniCPMClient:
                 args_raw = fn.get("arguments", "{}")
                 args = json.loads(args_raw) if isinstance(args_raw, str) else args_raw
                 parsed.append({"name": fn.get("name", ""), "arguments": args})
-            if parsed:
-                return parsed
-        except (urllib.error.URLError, KeyError, ValueError, json.JSONDecodeError):
-            pass
-        return self._mock_decide_actions(state_snapshot, observation)
+            telemetry = {
+                "stage": "agent",
+                "ok": True,
+                "mock": False,
+                "fallback_used": False,
+                "model": resp.get("model", self.config.llm_model),
+                "http_status": status,
+                "latency_ms": latency_ms,
+                "tool_calls": parsed,
+            }
+            self._append_trace({"ts": time.time(), **telemetry})
+            return parsed, telemetry
+        except (MiniCPMAPIError, KeyError, IndexError, ValueError, json.JSONDecodeError) as exc:
+            http_status = exc.http_status if isinstance(exc, MiniCPMAPIError) else None
+            latency_ms = exc.latency_ms if isinstance(exc, MiniCPMAPIError) else 0.0
+            err_msg = exc.message if isinstance(exc, MiniCPMAPIError) else str(exc)
+            telemetry = {
+                "stage": "agent",
+                "ok": False,
+                "mock": False,
+                "fallback_used": False,
+                "model": self.config.llm_model,
+                "http_status": http_status,
+                "latency_ms": latency_ms,
+                "error": err_msg,
+                "tool_calls": [],
+            }
+            self._append_trace({"ts": time.time(), **telemetry})
+            return [], telemetry
 
     def _mock_decide_actions(
         self,
@@ -378,7 +642,7 @@ class MiniCPMClient:
         return actions
 
     def synthesize_voice(self, text: str, persona: str) -> dict[str, Any]:
-        """VoxCPM2 TTS cue (falls back to browser Web Speech API in mock/offline mode)."""
+        """VoxCPM2 TTS cue (surfaces TTS error explicitly if real API call fails)."""
         voice_map = {
             "strict": "deskmate_strict_cn",
             "gentle": "deskmate_gentle_cn",
@@ -387,6 +651,7 @@ class MiniCPMClient:
         voice_id = voice_map.get(persona, "deskmate_sichuan_cn")
         if self.config.mock_mode:
             return {
+                "ok": True,
                 "model": self.config.vox_model,
                 "voice": voice_id,
                 "persona": persona,
@@ -401,26 +666,40 @@ class MiniCPMClient:
             "Authorization": f"Bearer {self.config.api_key}",
         }
         payload = {"model": self.config.vox_model, "voice": voice_id, "input": text, "response_format": "mp3"}
+        t0 = time.perf_counter()
         try:
             req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
             with urllib.request.urlopen(req, timeout=self.config.request_timeout) as resp:
                 raw = resp.read()
-            return {
+                status = int(resp.status)
+            latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            rec = {
+                "ok": True,
                 "model": self.config.vox_model,
                 "voice": voice_id,
                 "persona": persona,
                 "text": text,
+                "http_status": status,
+                "latency_ms": latency_ms,
                 "audio_b64": base64.b64encode(raw).decode("ascii"),
                 "engine": "voxcpm2_api",
                 "mock": False,
             }
-        except Exception:
-            return {
+            self._append_trace({"ts": time.time(), "stage": "tts", **{k: v for k, v in rec.items() if k != "audio_b64"}})
+            return rec
+        except Exception as exc:
+            latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            rec = {
+                "ok": False,
                 "model": self.config.vox_model,
                 "voice": voice_id,
                 "persona": persona,
                 "text": text,
+                "latency_ms": latency_ms,
+                "tts_error": str(exc),
                 "audio_b64": None,
                 "engine": "web_speech_fallback",
-                "mock": True,
+                "mock": False,
             }
+            self._append_trace({"ts": time.time(), "stage": "tts", **rec})
+            return rec

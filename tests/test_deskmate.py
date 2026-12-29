@@ -40,7 +40,6 @@ class DeskMateTestCase(unittest.TestCase):
         self.store.close()
 
     def test_phone_semantic_contrast(self) -> None:
-        # Phone visible on desk while coding -> NO false alarm
         res_study = self.engine.handle_frame_sample(FrameSampleEvent(scene_hint="phone_on_desk_studying"))
         self.assertTrue(res_study["observation"]["phone_present"])
         self.assertFalse(res_study["observation"]["is_distracted"])
@@ -48,7 +47,6 @@ class DeskMateTestCase(unittest.TestCase):
         self.assertEqual(self.store.get_metrics()["false_alarms_avoided"], 1)
         self.assertEqual(self.store.get_metrics()["distractions_caught"], 0)
 
-        # Actually scrolling phone -> caught & alerted
         res_scroll = self.engine.handle_frame_sample(FrameSampleEvent(scene_hint="phone_scrolling"))
         self.assertTrue(res_scroll["observation"]["is_distracted"])
         self.assertEqual(self.engine.screen.expression, "angry")
@@ -66,12 +64,10 @@ class DeskMateTestCase(unittest.TestCase):
         self.assertEqual(self.engine.screen.mode, "HYDRATION_CHECK")
         self.assertEqual(self.engine.screen.expression, "thirsty")
 
-        # Empty hand should NOT clear hydration check
         self.engine.handle_frame_sample(FrameSampleEvent(scene_hint="empty_hand"))
         self.assertEqual(self.engine.screen.mode, "HYDRATION_CHECK")
         self.assertEqual(self.store.get_metrics()["hydration_count"], 0)
 
-        # Real cup drinking clears reminder and increments count
         self.engine.handle_frame_sample(FrameSampleEvent(scene_hint="cup_drinking"))
         self.assertEqual(self.engine.screen.mode, "FOCUS")
         self.assertEqual(self.engine.screen.expression, "happy")
@@ -101,6 +97,58 @@ class DeskMateTestCase(unittest.TestCase):
         self.assertFalse(muted2)
         self.assertEqual(self.engine.screen.expression, "focus")
 
+    def test_open_camera_prompt_has_no_preset_hint(self) -> None:
+        prompt, hint_used = MiniCPMClient._build_open_vision_prompt("open_camera", {"mode": "FOCUS"})
+        self.assertFalse(hint_used)
+        self.assertNotIn("调试提示", prompt)
+        self.assertNotIn("phone_scrolling", prompt)
+
+        prompt2, hint_used2 = MiniCPMClient._build_open_vision_prompt("phone_scrolling", {"mode": "FOCUS"})
+        self.assertTrue(hint_used2)
+        self.assertIn("phone_scrolling", prompt2)
+
+    def test_real_mode_never_silently_falls_back_to_mock(self) -> None:
+        real_cfg = DeskMateConfig(
+            api_key="dummy-key-for-error-test",
+            base_url="http://127.0.0.1:1/v1",
+            mock_mode=False,
+            db_path=":memory:",
+            trace_log_path="",
+            request_timeout=2,
+        )
+        real_store = DeskMateStore(":memory:")
+        try:
+            real_engine = DeskMateEngine(
+                config=real_cfg,
+                store=real_store,
+                client=MiniCPMClient(real_cfg),
+                hal=SimHardwareAdapter(),
+            )
+            res = real_engine.handle_frame_sample(FrameSampleEvent(scene_hint="open_camera"))
+            self.assertFalse(res["ok"])
+            self.assertFalse(res["observation"]["mock"])
+            self.assertFalse(res["observation"]["fallback_used"])
+            self.assertTrue(bool(res["observation"]["error"]))
+            self.assertGreaterEqual(res["observation"]["latency_ms"], 0.0)
+            self.assertIn("未静默回退", real_engine.screen.status_text)
+
+            state = real_engine.get_full_state()
+            self.assertEqual(state["metrics"]["focus_checks"], 0)
+            self.assertGreaterEqual(len(state["telemetry"]), 1)
+            self.assertFalse(state["telemetry"][0]["ok"])
+            self.assertFalse(state["telemetry"][0]["mock"])
+        finally:
+            real_store.close()
+
+    def test_telemetry_recorded_in_state(self) -> None:
+        self.engine.handle_frame_sample(FrameSampleEvent(scene_hint="phone_on_desk_studying"))
+        tel = self.engine.get_full_state()["telemetry"]
+        self.assertGreaterEqual(len(tel), 2)
+        self.assertIn("model", tel[0])
+        self.assertIn("latency_ms", tel[0])
+        self.assertIn("mock", tel[0])
+        self.assertIn("ok", tel[0])
+
     def test_pineacam_adapter_lazy_import_safe(self) -> None:
         adapter = PineaCAMHardwareAdapter()
         self.assertIsNone(adapter.capture_frame_b64())
@@ -115,6 +163,12 @@ class DeskMateTestCase(unittest.TestCase):
                 self.assertEqual(resp.status, 200)
                 data = json.loads(resp.read().decode("utf-8"))
                 self.assertTrue(data["mock_mode"])
+                self.assertIn("telemetry", data)
+
+            with urllib.request.urlopen(f"{base}/api/probe", timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                data = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(data["probe"]["mock"])
 
             req = urllib.request.Request(
                 f"{base}/api/trigger/frame",
@@ -132,6 +186,7 @@ class DeskMateTestCase(unittest.TestCase):
                 self.assertEqual(resp.status, 200)
                 html = resp.read().decode("utf-8")
                 self.assertIn("DeskMate", html)
+                self.assertIn("开放判别", html)
         finally:
             server.shutdown()
 
